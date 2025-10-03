@@ -35,7 +35,10 @@ import org.springframework.context.annotation.Bean;
  *
  * Microservice to track the bank balance for each user account.
  */
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+
 @SpringBootApplication(exclude = ZipkinAutoConfiguration.class)
+@EntityScan({"anthos.samples.bankofanthos.ledger"})
 public class BalanceReaderApplication {
 
     private static final Logger LOGGER =

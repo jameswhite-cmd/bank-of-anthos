@@ -36,7 +36,12 @@ import org.springframework.web.client.RestTemplate;
  *
  * Microservice to accept new transactions for the bank ledger.
  */
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.context.annotation.ComponentScan;
+
 @SpringBootApplication(exclude = ZipkinAutoConfiguration.class)
+@EntityScan({"anthos.samples.bankofanthos.ledger"})
+@ComponentScan({"anthos.samples.bankofanthos.ledger", "anthos.samples.bankofanthos.ledgerwriter"})
 public class LedgerWriterApplication {
 
     private static final Logger LOGGER =

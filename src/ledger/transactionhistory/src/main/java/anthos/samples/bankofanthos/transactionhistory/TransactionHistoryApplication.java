@@ -35,7 +35,10 @@ import org.springframework.context.annotation.Bean;
  *
  * Microservice to track the transaction history for each bank account.
  */
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+
 @SpringBootApplication(exclude = ZipkinAutoConfiguration.class)
+@EntityScan({"anthos.samples.bankofanthos.ledger"})
 public class TransactionHistoryApplication {
 
     private static final Logger LOGGER =
