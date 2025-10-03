@@ -23,18 +23,27 @@ import com.google.common.cache.LoadingCache;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import io.micrometer.core.instrument.binder.cache.GuavaCacheMetrics;
 import io.micrometer.stackdriver.StackdriverMeterRegistry;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -206,5 +215,123 @@ public final class TransactionHistoryController {
             return new ResponseEntity<>("cache error",
                                               HttpStatus.INTERNAL_SERVER_ERROR);
         }
+    }
+
+    /**
+     * Export transactions for the specified account as CSV.
+     *
+     * Optional date filters:
+     * - from: ISO-8601 timestamp (e.g., 2024-01-01T00:00:00Z)
+     * - to: ISO-8601 timestamp (e.g., 2024-12-31T23:59:59Z)
+     *
+     * @param bearerToken  HTTP request 'Authorization' header
+     * @param accountId    the account to export transactions for.
+     * @param from         optional ISO-8601 start timestamp filter.
+     * @param to           optional ISO-8601 end timestamp filter.
+     * @return             CSV file content for this account.
+     */
+    @GetMapping("/transactions/{accountId}/export")
+    public ResponseEntity<?> exportTransactionsCsv(
+            @RequestHeader("Authorization") String bearerToken,
+            @PathVariable String accountId,
+            @RequestParam(name = "from", required = false) String from,
+            @RequestParam(name = "to", required = false) String to) {
+
+        if (bearerToken != null && bearerToken.startsWith("Bearer ")) {
+            bearerToken = bearerToken.split("Bearer ")[1];
+        }
+
+        try {
+            DecodedJWT jwt = verifier.verify(bearerToken);
+            // Check that the authenticated user can access this account.
+            if (!accountId.equals(jwt.getClaim("acct").asString())) {
+                LOGGER.error("Failed to export account transactions: not authorized");
+                return new ResponseEntity<>("not authorized",
+                        HttpStatus.UNAUTHORIZED);
+            }
+
+            // Parse optional filters
+            Instant fromInstant = null;
+            Instant toInstant = null;
+            try {
+                if (from != null && !from.isEmpty()) {
+                    fromInstant = Instant.parse(from);
+                }
+                if (to != null && !to.isEmpty()) {
+                    toInstant = Instant.parse(to);
+                }
+            } catch (DateTimeParseException e) {
+                LOGGER.error("Invalid date filter format", e);
+                return new ResponseEntity<>("invalid date filter: use ISO-8601 e.g. 2024-01-01T00:00:00Z",
+                        HttpStatus.BAD_REQUEST);
+            }
+
+            // Load from cache
+            Deque<Transaction> historyList = cache.get(accountId);
+
+            // Apply filters and build CSV
+            List<Transaction> filtered = historyList.stream()
+                    .filter(t -> {
+                        if (fromInstant != null && t.getTimestamp() != null) {
+                            if (t.getTimestamp().toInstant().isBefore(fromInstant)) {
+                                return false;
+                            }
+                        }
+                        if (toInstant != null && t.getTimestamp() != null) {
+                            if (t.getTimestamp().toInstant().isAfter(toInstant)) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    })
+                    .collect(Collectors.toList());
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("transactionId,timestamp,fromAccountNum,fromRoutingNum,toAccountNum,toRoutingNum,amount\n");
+            for (Transaction t : filtered) {
+                String ts = (t.getTimestamp() != null)
+                        ? t.getTimestamp().toInstant().toString()
+                        : "";
+                sb.append(t.getTransactionId()).append(",")
+                  .append(ts).append(",")
+                  .append(escapeCsv(t.getFromAccountNum())).append(",")
+                  .append(escapeCsv(t.getFromRoutingNum())).append(",")
+                  .append(escapeCsv(t.getToAccountNum())).append(",")
+                  .append(escapeCsv(t.getToRoutingNum())).append(",")
+                  .append(t.getAmount() != null ? t.getAmount() : "")
+                  .append("\n");
+            }
+
+            byte[] csvBytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(new MediaType("text", "csv"));
+            headers.setContentDisposition(ContentDisposition.attachment()
+                    .filename("transactions_" + accountId + ".csv")
+                    .build());
+
+            return new ResponseEntity<>(csvBytes, headers, HttpStatus.OK);
+
+        } catch (JWTVerificationException e) {
+            LOGGER.error("Failed to export account transactions: not authorized");
+            return new ResponseEntity<>("not authorized",
+                    HttpStatus.UNAUTHORIZED);
+        } catch (ExecutionException | UncheckedExecutionException e) {
+            LOGGER.error("Cache error");
+            return new ResponseEntity<>("cache error",
+                    HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    private static String escapeCsv(String s) {
+        if (s == null) {
+            return "";
+        }
+        boolean mustQuote = s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r");
+        String escaped = s.replace("\"", "\"\"");
+        if (mustQuote) {
+            return "\"" + escaped + "\"";
+        }
+        return escaped;
     }
 }
