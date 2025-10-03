@@ -238,25 +238,53 @@ def create_app():
                                 "uuid": request.form['uuid']}
             _submit_transaction(transaction_data)
             app.logger.info('Payment initiated successfully.')
+            # If the client is expecting JSON, return a 201 with a message
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'message': 'Payment successful'}), 201
+            # Otherwise, redirect for browser UX
             return redirect(code=303,
                             location=url_for('home',
                                              msg='Payment successful',
                                              _external=True,
                                              _scheme=app.config['SCHEME']))
 
+        except HTTPError as http_err:
+            # Propagate upstream error details to API callers
+            status = getattr(http_err.response, 'status_code', 502)
+            body = getattr(http_err.response, 'text', str(http_err))
+            app.logger.error('Error submitting payment: %s', body)
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': body}), status
+            msg = 'Payment failed: {}'.format(body)
+            return redirect(url_for('home',
+                                    msg=msg,
+                                    _external=True,
+                                    _scheme=app.config['SCHEME']))
         except requests.exceptions.RequestException as err:
+            # Network or other request issue
             app.logger.error('Error submitting payment: %s', str(err))
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': 'Upstream service error'}), 502
         except UserWarning as warn:
+            # Local validation error
             app.logger.error('Error submitting payment: %s', str(warn))
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': str(warn)}), 400
             msg = 'Payment failed: {}'.format(str(warn))
             return redirect(url_for('home',
                                     msg=msg,
                                     _external=True,
                                     _scheme=app.config['SCHEME']))
         except (ValueError, DecimalException) as num_err:
+            # Invalid number formatting
             app.logger.error('Error submitting payment: %s', str(num_err))
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': f'{user_input} is not a valid number'}), 400
             msg = 'Payment failed: {} is not a valid number'.format(user_input)
 
+        # Default failure response
+        if 'application/json' in request.headers.get('Accept', '').lower():
+            return jsonify({'error': 'Payment failed'}), 400
         return redirect(url_for('home',
                                 msg='Payment failed',
                                 _external=True,
@@ -305,22 +333,46 @@ def create_app():
                                 "uuid": request.form['uuid']}
             _submit_transaction(transaction_data)
             app.logger.info('Deposit submitted successfully.')
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'message': 'Deposit successful'}), 201
             return redirect(code=303,
                             location=url_for('home',
                                              msg='Deposit successful',
                                              _external=True,
                                              _scheme=app.config['SCHEME']))
 
+        except HTTPError as http_err:
+            status = getattr(http_err.response, 'status_code', 502)
+            body = getattr(http_err.response, 'text', str(http_err))
+            app.logger.error('Error submitting deposit: %s', body)
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': body}), status
+            msg = 'Deposit failed: {}'.format(body)
+            return redirect(url_for('home',
+                                    msg=msg,
+                                    _external=True,
+                                    _scheme=app.config['SCHEME']))
         except requests.exceptions.RequestException as err:
             app.logger.error('Error submitting deposit: %s', str(err))
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': 'Upstream service error'}), 502
         except UserWarning as warn:
             app.logger.error('Error submitting deposit: %s', str(warn))
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': str(warn)}), 400
             msg = 'Deposit failed: {}'.format(str(warn))
             return redirect(url_for('home',
                                     msg=msg,
                                     _external=True,
                                     _scheme=app.config['SCHEME']))
+        except (ValueError, DecimalException) as num_err:
+            app.logger.error('Error submitting deposit: %s', str(num_err))
+            if 'application/json' in request.headers.get('Accept', '').lower():
+                return jsonify({'error': f'{request.form.get(\"amount\")} is not a valid number'}), 400
+            # Fall through to default redirect with generic message
 
+        if 'application/json' in request.headers.get('Accept', '').lower():
+            return jsonify({'error': 'Deposit failed'}), 400
         return redirect(url_for('home',
                                 msg='Deposit failed',
                                 _external=True,
@@ -335,13 +387,12 @@ def create_app():
                              data=jsonify(transaction_data).data,
                              headers=hed,
                              timeout=app.config['BACKEND_TIMEOUT'])
-        try:
-            resp.raise_for_status()  # Raise on HTTP Status code 4XX or 5XX
-        except requests.exceptions.HTTPError as http_request_err:
-            raise UserWarning(resp.text) from http_request_err
+        # Raise on HTTP Status code 4XX or 5XX to propagate proper status codes
+        resp.raise_for_status()
         # Short delay to allow the transaction to propagate to balancereader
         # and transaction-history
         sleep(0.25)
+        return resp
 
     def _add_contact(label, acct_num, routing_num, is_external_acct=False):
         """
