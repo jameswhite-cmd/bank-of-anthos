@@ -23,18 +23,26 @@ import com.google.common.cache.LoadingCache;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import io.micrometer.core.instrument.binder.cache.GuavaCacheMetrics;
 import io.micrometer.stackdriver.StackdriverMeterRegistry;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -206,5 +214,145 @@ public final class TransactionHistoryController {
             return new ResponseEntity<>("cache error",
                                               HttpStatus.INTERNAL_SERVER_ERROR);
         }
+    }
+
+    /**
+     * Export transactions for the specified account as CSV.
+     *
+     * Optional query params:
+     * - from: ISO-8601 datetime (e.g. 2021-01-01T00:00:00Z) or date (YYYY-MM-DD)
+     * - to:   ISO-8601 datetime (e.g. 2021-12-31T23:59:59Z) or date (YYYY-MM-DD)
+     */
+    @GetMapping("/transactions/{accountId}/export")
+    public ResponseEntity<?> exportTransactionsCsv(
+            @RequestHeader("Authorization") String bearerToken,
+            @PathVariable String accountId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
+
+        if (bearerToken != null && bearerToken.startsWith("Bearer ")) {
+            bearerToken = bearerToken.split("Bearer ")[1];
+        }
+        try {
+            DecodedJWT jwt = verifier.verify(bearerToken);
+            // Check that the authenticated user can access this account.
+            if (!accountId.equals(jwt.getClaim("acct").asString())) {
+                LOGGER.error("Failed to export account transactions: not authorized");
+                return new ResponseEntity<>("not authorized", HttpStatus.UNAUTHORIZED);
+            }
+
+            Instant fromInstant = null;
+            Instant toInstant = null;
+            try {
+                if (from != null && !from.isEmpty()) {
+                    fromInstant = parseFlexibleInstant(from);
+                }
+                if (to != null && !to.isEmpty()) {
+                    toInstant = parseFlexibleInstant(to);
+                }
+            } catch (IllegalArgumentException e) {
+                LOGGER.error("Invalid date format for from/to parameters");
+                return new ResponseEntity<>("invalid date format for 'from' or 'to'",
+                        HttpStatus.BAD_REQUEST);
+            }
+
+            if (fromInstant != null && toInstant != null && fromInstant.isAfter(toInstant)) {
+                return new ResponseEntity<>("'from' must be before or equal to 'to'",
+                        HttpStatus.BAD_REQUEST);
+            }
+
+            Deque<Transaction> historyList = cache.get(accountId);
+
+            StringBuilder csv = new StringBuilder();
+            csv.append("transactionId,timestamp,fromAccountNum,fromRoutingNum,")
+               .append("toAccountNum,toRoutingNum,amount\n");
+
+            for (Transaction t : historyList) {
+                Instant ts = null;
+                if (t.getTimestamp() != null) {
+                    ts = t.getTimestamp().toInstant();
+                }
+                boolean include = true;
+                if (fromInstant != null && ts != null) {
+                    include = !ts.isBefore(fromInstant);
+                }
+                if (include && toInstant != null && ts != null) {
+                    include = !ts.isAfter(toInstant);
+                }
+                if (!include) {
+                    continue;
+                }
+                String amountDollars = String.format(Locale.US, "%.2f", t.getAmount() / 100.0);
+                csv.append(t.getTransactionId()).append(",")
+                   .append(ts != null ? ts.toString() : "")
+                   .append(",").append(csvEscape(t.getFromAccountNum()))
+                   .append(",").append(csvEscape(t.getFromRoutingNum()))
+                   .append(",").append(csvEscape(t.getToAccountNum()))
+                   .append(",").append(csvEscape(t.getToRoutingNum()))
+                   .append(",").append(amountDollars)
+                   .append("\n");
+            }
+
+            // Artificial extra latency to match behavior of JSON endpoint.
+            LOGGER.debug("Setting artificial latency for CSV export");
+            if (extraLatencyMillis != null) {
+                try {
+                    Thread.sleep(extraLatencyMillis);
+                } catch (InterruptedException e) {
+                    // ignore
+                }
+            }
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.add(HttpHeaders.CONTENT_TYPE, "text/csv; charset=utf-8");
+            headers.add(HttpHeaders.CONTENT_DISPOSITION,
+                    "attachment; filename=transactions_" + accountId + ".csv");
+
+            return new ResponseEntity<>(csv.toString(), headers, HttpStatus.OK);
+
+        } catch (JWTVerificationException e) {
+            LOGGER.error("Failed to export account transactions: not authorized");
+            return new ResponseEntity<>("not authorized", HttpStatus.UNAUTHORIZED);
+        } catch (ExecutionException | UncheckedExecutionException e) {
+            LOGGER.error("Cache error");
+            return new ResponseEntity<>("cache error", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    private Instant parseFlexibleInstant(String input) throws IllegalArgumentException {
+        try {
+            return Instant.parse(input);
+        } catch (DateTimeParseException ignored) {
+            // fall through
+        }
+        try {
+            return OffsetDateTime.parse(input).toInstant();
+        } catch (DateTimeParseException ignored) {
+            // fall through
+        }
+        try {
+            return LocalDate.parse(input).atStartOfDay(ZoneOffset.UTC).toInstant();
+        } catch (DateTimeParseException ignored) {
+            // fall through
+        }
+        try {
+            long epochMillis = Long.parseLong(input);
+            return Instant.ofEpochMilli(epochMillis);
+        } catch (NumberFormatException ignored) {
+            // fall through
+        }
+        throw new IllegalArgumentException("Unparseable date: " + input);
+    }
+
+    private String csvEscape(String value) {
+        if (value == null) {
+            return "";
+        }
+        boolean needsQuotes = value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r");
+        String v = value.replace("\"", "\"\"");
+        if (needsQuotes) {
+            return "\"" + v + "\"";
+        }
+        return v;
     }
 }
