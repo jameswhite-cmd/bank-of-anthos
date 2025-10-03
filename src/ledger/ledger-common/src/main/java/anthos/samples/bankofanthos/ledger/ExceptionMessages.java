@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-package anthos.samples.bankofanthos.ledgerwriter;
+package anthos.samples.bankofanthos.ledger;
 
 /**
- * Class for all exception messages used in ledgerwriter.
+ * Class for all exception messages used in ledger services.
  *
  */
 public class ExceptionMessages {
