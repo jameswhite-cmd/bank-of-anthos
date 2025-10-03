@@ -228,7 +228,6 @@ public final class LedgerMonolithController {
      * @return  HTTP Status 200 if transaction was successfully submitted
      */
     @PostMapping(value = "/transactions", consumes = "application/json")
-    @ResponseStatus(HttpStatus.OK)
     public ResponseEntity<?> addTransaction(
             @RequestHeader("Authorization") String bearerToken,
             @RequestBody Transaction transaction) {
