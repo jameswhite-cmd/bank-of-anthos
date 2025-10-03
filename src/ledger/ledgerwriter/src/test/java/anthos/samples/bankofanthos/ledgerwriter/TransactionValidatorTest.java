@@ -16,18 +16,21 @@
 
 package anthos.samples.bankofanthos.ledgerwriter;
 
+import anthos.samples.bankofanthos.ledger.ExceptionMessages;
+import anthos.samples.bankofanthos.ledger.Transaction;
+import anthos.samples.bankofanthos.ledger.TransactionValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 
-import static anthos.samples.bankofanthos.ledgerwriter.ExceptionMessages.
+import static anthos.samples.bankofanthos.ledger.ExceptionMessages.
         EXCEPTION_MESSAGE_INVALID_NUMBER;
-import static anthos.samples.bankofanthos.ledgerwriter.ExceptionMessages.
+import static anthos.samples.bankofanthos.ledger.ExceptionMessages.
         EXCEPTION_MESSAGE_NOT_AUTHENTICATED;
-import static anthos.samples.bankofanthos.ledgerwriter.ExceptionMessages.
+import static anthos.samples.bankofanthos.ledger.ExceptionMessages.
         EXCEPTION_MESSAGE_SEND_TO_SELF;
-import static anthos.samples.bankofanthos.ledgerwriter.ExceptionMessages.
+import static anthos.samples.bankofanthos.ledger.ExceptionMessages.
         EXCEPTION_MESSAGE_INVALID_AMOUNT;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;
@@ -181,7 +184,7 @@ class TransactionValidatorTest {
 
         // Then
         assertNotNull(exceptionThrown);
-        assertEquals(EXCEPTION_MESSAGE_NOT_AUTHENTICATED,
+        assertEquals(ExceptionMessages.EXCEPTION_MESSAGE_NOT_AUTHENTICATED,
                 exceptionThrown.getMessage());
     }
 
@@ -202,7 +205,7 @@ class TransactionValidatorTest {
 
         // Then
         assertNotNull(exceptionThrown);
-        assertEquals(EXCEPTION_MESSAGE_SEND_TO_SELF,
+        assertEquals(ExceptionMessages.EXCEPTION_MESSAGE_SEND_TO_SELF,
                 exceptionThrown.getMessage());
     }
 
@@ -222,7 +225,7 @@ class TransactionValidatorTest {
 
             // Then
             assertNotNull(exceptionThrown);
-            assertEquals(EXCEPTION_MESSAGE_INVALID_AMOUNT,
+            assertEquals(ExceptionMessages.EXCEPTION_MESSAGE_INVALID_AMOUNT,
                 exceptionThrown.getMessage());
         }
     }
@@ -237,7 +240,7 @@ class TransactionValidatorTest {
 
         // Then
         assertNotNull(exceptionThrown);
-        assertEquals(EXCEPTION_MESSAGE_INVALID_NUMBER,
+        assertEquals(ExceptionMessages.EXCEPTION_MESSAGE_INVALID_NUMBER,
                 exceptionThrown.getMessage());
     }
 }
